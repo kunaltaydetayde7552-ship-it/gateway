@@ -7,9 +7,11 @@ package validation
 
 import (
 	"fmt"
+	"net"
 	"net/netip"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -263,14 +265,46 @@ func ValidateRedisURL(redisURL string) error {
 		return fmt.Errorf("ratelimit redis url is empty")
 	}
 	for _, host := range strings.Split(redisURL, ",") {
-		// url.Parse rejects an IP:port such as 10.0.0.1:6379, since a URL scheme
-		// can't start with a digit, so check for an IP and a valid port first.
-		if ap, err := netip.ParseAddrPort(host); err == nil && ap.Port() != 0 {
-			continue
-		}
-		if _, err := url.Parse(host); err != nil {
+		if err := validateRedisHost(host); err != nil {
 			return fmt.Errorf("unknown ratelimit redis url format: %w", err)
 		}
+	}
+	return nil
+}
+
+func validateRedisHost(host string) error {
+	if host == "" {
+		return fmt.Errorf("empty endpoint")
+	}
+	if strings.Contains(host, "://") {
+		u, err := url.Parse(host)
+		if err != nil || u.Scheme == "" || u.Host == "" {
+			return fmt.Errorf("invalid URL")
+		}
+		if !strings.Contains(u.Host, ":") {
+			return nil
+		}
+		return validateRedisHostPort(u.Host)
+	}
+
+	// A bare endpoint with a port must be parsed explicitly. url.Parse treats
+	// "redis.internal:bad-port" as a scheme, allowing malformed ports through.
+	if strings.Contains(host, ":") {
+		return validateRedisHostPort(host)
+	}
+	return nil // Sentinel names and hostnames without an explicit port are valid.
+}
+
+func validateRedisHostPort(hostport string) error {
+	host, port, err := net.SplitHostPort(hostport)
+	if err != nil || host == "" || port == "" {
+		return fmt.Errorf("invalid host and port")
+	}
+	if _, err := strconv.ParseUint(port, 10, 16); err != nil || port == "0" {
+		return fmt.Errorf("invalid port")
+	}
+	if _, err := netip.ParseAddr(host); err != nil && strings.Contains(host, ":") {
+		return fmt.Errorf("invalid IPv6 host")
 	}
 	return nil
 }
